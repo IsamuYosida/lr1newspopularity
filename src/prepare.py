@@ -1,7 +1,10 @@
 """Подготовка данных: проверка схемы и разбиение по времени.
 
-timedelta — часы от первой статьи; большее значение == более старая статья.
-Тест — самые новые статьи (меньший timedelta).
+timedelta — дни от публикации статьи до сбора данных; большее значение — более
+старая статья. Тест — самые новые статьи (меньший timedelta).
+
+Схема проверяется первым делом, сразу после чтения файла: испорченная выгрузка
+не должна дойти ни до разбиения, ни до обучения.
 """
 
 from __future__ import annotations
@@ -10,8 +13,9 @@ from pathlib import Path
 
 import pandas as pd
 import yaml
+from pandera.errors import SchemaErrors
 
-from src.schema import validate_raw
+from src.schema import validate_raw, violations_table
 
 
 def split_by_time(
@@ -42,7 +46,15 @@ def prepare_data(
 
     raw = pd.read_csv(input_path)
     raw.columns = raw.columns.str.strip()
-    data = validate_raw(raw)
+
+    # Валидация — до любой обработки. Все нарушения выводятся таблицей.
+    try:
+        data = validate_raw(raw)
+    except SchemaErrors as err:
+        table = violations_table(err)
+        print(f"Данные не прошли проверку схемы: {len(table)} нарушений")
+        print(table.head(20).to_string(index=False))
+        raise
 
     train, test = split_by_time(data, test_fraction)
 

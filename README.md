@@ -269,6 +269,103 @@ uv run pytest -q
 
 ```python
 import mlflow
+
 model = mlflow.sklearn.load_model("models:/news-popularity-regressor@champion")
 predictions = model.predict(X_test)
 ```
+
+## ЛР3 — Тесты, валидация данных и CI
+
+[![CI](https://github.com/IsamuYosida/lr1newspopularity/actions/workflows/ci.yml/badge.svg)](https://github.com/IsamuYosida/lr1newspopularity/actions/workflows/ci.yml)
+
+Проект проверяет себя сам: ни один коммит не попадает в `main`, не пройдя линтер, тесты и валидацию данных, а метрики пайплайна видны прямо в pull request.
+
+### Что проверяется и зачем
+
+| Проверка | Где | Какую ошибку предотвращает |
+|---|---|---|
+| Схема данных (Pandera) | `src/schema.py`, начало этапа `prepare` | молчаливое обучение на испорченной выгрузке |
+| Признаки и разбиение | `tests/test_featurize.py` | цель в признаках (R² ≈ 1 на утечке); тест «старее» обучения |
+| Предсказание | `tests/test_predict.py` | перепутанный порядок колонок; забытый `expm1` |
+| HTTP-интерфейс | `tests/test_api.py` | некорректный вход доходит до модели |
+| Стиль | `ruff check`, `ruff format --check` | разный стиль, типичные ошибки |
+| Воспроизводимость | `dvc status --quiet` до `dvc repro` | изменили код или параметры, но не закоммитили `dvc.lock` |
+
+### Схема данных
+
+`src/schema.py` описывает 59 признаков, `url` и целевую `shares`: тип, диапазон, обязательность, отсутствие пропусков. Проверка выполняется первой в `prepare`, с `lazy=True` — собираются все нарушения. Диапазоны заданы один раз и используются и схемой, и моделью запроса API. Пример на испорченных данных (`python -m src.schema файл.csv`):
+
+```text
+Нарушений схемы: 5 (показано 5)
+schema_context            column                       check check_number  failure_case  index
+        Column    n_tokens_title                not_nullable         None           NaN    100
+        Column      num_keywords             in_range(0, 10)            0          25.0    250
+        Column            LDA_00              in_range(0, 1)            0           1.7     10
+        Column weekday_is_monday                isin([0, 1])            0           2.0      3
+        Column            shares greater_than_or_equal_to(0)            0          -7.0     42
+```
+
+### Состав тестов
+
+```text
+tests/test_api.py::test_health
+tests/test_api.py::test_predict_returns_one_number_per_record
+tests/test_api.py::test_api_uses_the_same_code_path_as_batch_predict
+tests/test_api.py::test_invalid_value_is_rejected_before_model
+tests/test_api.py::test_binary_flag_must_be_zero_or_one
+tests/test_api.py::test_missing_field_is_rejected
+tests/test_api.py::test_empty_list_is_rejected
+tests/test_api.py::test_untrained_model_gives_503
+tests/test_api.py::test_real_model_end_to_end
+tests/test_featurize.py::test_target_and_url_are_not_features
+tests/test_featurize.py::test_build_features_keeps_original_frame_intact
+tests/test_featurize.py::test_featurize_writes_aligned_matrices
+tests/test_featurize.py::test_featurize_rejects_mismatched_train_and_test
+tests/test_featurize.py::test_featurize_rejects_non_numeric_feature
+tests/test_featurize.py::test_featurize_rejects_missing_values
+tests/test_featurize.py::test_time_split_keeps_order
+tests/test_featurize.py::test_time_split_keeps_equal_timedelta_together
+tests/test_predict.py::test_columns_match_model_order
+tests/test_predict.py::test_missing_feature_becomes_empty_column
+tests/test_predict.py::test_extra_columns_are_dropped
+tests/test_predict.py::test_to_shares_inverts_log1p_and_clips_negative
+tests/test_predict.py::test_predict_frame_returns_non_negative_number_per_row
+tests/test_schema.py::test_valid_frame_passes
+tests/test_schema.py::test_binary_flag_out_of_range_is_rejected
+tests/test_schema.py::test_share_of_words_out_of_range_is_rejected
+tests/test_schema.py::test_negative_target_is_rejected
+tests/test_schema.py::test_missing_value_is_rejected
+tests/test_schema.py::test_missing_column_is_rejected
+tests/test_schema.py::test_non_numeric_value_is_rejected
+tests/test_schema.py::test_lazy_validation_collects_every_violation
+tests/test_schema.py::test_features_schema_does_not_require_target
+tests/test_schema.py::test_prepare_stops_on_invalid_data_before_writing
+tests/test_smoke.py::test_src_modules_exist
+tests/test_smoke.py::test_metrics_file_has_keys
+```
+
+Тесты не требуют ни данных, ни обученной модели (маленькая модель строится в фикстуре), поэтому проходят на чистой машине. Два теста работают с настоящими артефактами и пропускаются, если их нет; в CI они выполняются в задании `pipeline`.
+
+### Непрерывная интеграция
+
+Рабочий процесс [`ci.yml`](https://github.com/IsamuYosida/lr1newspopularity/actions/workflows/ci.yml) запускается на каждый pull request и на push в `main`.
+
+- **`checks`** — окружение строго из `uv.lock`, `ruff check`, `ruff format --check`, `pytest`.
+- **`pipeline`** — `dvc pull`, `dvc status --quiet`, `dvc repro`, тесты с настоящей моделью, метрики в сводке запуска и комментарием к pull request.
+
+### Запуск локально
+
+```bash
+uv sync --locked
+uv run ruff check . && uv run ruff format --check .
+uv run pytest -q
+uv run dvc pull && uv run dvc status --quiet && uv run dvc repro
+uv run uvicorn src.api:app --port 8000   # GET /health, POST /predict
+```
+
+### Что выяснилось по ходу работы
+
+- `astral-sh/setup-uv` не имеет плавающего тега `@v10`; используется полный `v10.3.3`.
+- `dvc status` без `--quiet` всегда возвращает 0 — как проверка бесполезен; с `--quiet` код 1 при расхождении.
+- Строки `/data/external/*` + `!/data/external/*.dvc` в `.gitignore` скрывали `.dvc`-файл от DVC: `dvc push` и `dvc pull` молча пропускали сырой CSV. Теперь игнорируется только сам CSV.
+- Код ЛР1–ЛР2 не проходил `ruff` (в том числе зависимость `numpy` без версии в `tracking.py`); исправлено.
