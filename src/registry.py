@@ -6,10 +6,10 @@
 Алиас champion указывает на версию, которую использует пакетное предсказание;
 challenger — на кандидата, который ещё не прошёл сравнение.
 """
+
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 
 import yaml
@@ -25,6 +25,7 @@ def _load_params(params_path: str = "params.yaml") -> dict:
 
 def _client():
     from mlflow import MlflowClient
+
     return MlflowClient()
 
 
@@ -62,7 +63,10 @@ def promote(model_name: str, metric: str, greater_is_better: bool = True) -> boo
 
     if champion is None:
         client.set_registered_model_alias(model_name, "champion", challenger.version)
-        print(f"registry   champion не был задан: версия {challenger.version} становится champion")
+        print(
+            "registry   champion не был задан: "
+            f"версия {challenger.version} становится champion"
+        )
         return True
 
     old_value = _metric(client, champion, metric)

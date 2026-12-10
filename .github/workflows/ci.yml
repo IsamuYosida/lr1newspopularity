@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Новый коммит в той же ветви отменяет устаревший запуск.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Линтер и тесты
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # У setup-uv нет плавающего тега @v10 — только полные номера версий.
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Окружение строго из uv.lock
+        run: uv sync --locked
+
+      - name: Стиль и типичные ошибки
+        run: uv run ruff check .
+
+      - name: Форматирование
+        run: uv run ruff format --check .
+
+      - name: Тесты
+        run: uv run pytest -q
+
+  pipeline:
+    name: Пайплайн и метрики
+    runs-on: ubuntu-latest
+    needs: checks
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      # DagsHub принимает токен и как ключ, и как секрет S3-совместимого API.
+      # Значение берётся из секретов репозитория и в журнал не попадает.
+      AWS_ACCESS_KEY_ID: ${{ secrets.DAGSHUB_TOKEN }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.DAGSHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Окружение строго из uv.lock
+        run: uv sync --locked
+
+      - name: Данные и артефакты из хранилища
+        run: uv run dvc pull
+
+      # Обычный `dvc status` всегда возвращает 0, даже если этап устарел.
+      # Только --quiet даёт код 1, и только тогда шаг что-то проверяет.
+      - name: Закоммиченный dvc.lock соответствует коду, параметрам и данным
+        run: uv run dvc status --quiet
+
+      - name: Воспроизведение пайплайна
+        run: uv run dvc repro
+
+      - name: Пайплайн не требует пересчёта
+        run: uv run dvc status --quiet
+
+      - name: Тесты с обученной моделью
+        run: uv run pytest -q -rs
+
+      - name: Метрики в сводку запуска
+        run: |
+          uv run python - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+
+          m = json.load(open("reports/metrics.json", encoding="utf-8"))
+          print("### Метрики после `dvc repro`")
+          print()
+          print("| Метрика | Модель | Baseline |")
+          print("|---|---:|---:|")
+          print(f"| R² | {m['model_r2']:.4f} | {m['baseline_r2']:.4f} |")
+          print(f"| MAE | {m['model_mae']:.1f} | {m['baseline_mae']:.1f} |")
+          print(f"| RMSE | {m['model_rmse']:.1f} | {m['baseline_rmse']:.1f} |")
+          PY
+
+      - name: Метрики комментарием к pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const m = JSON.parse(fs.readFileSync('reports/metrics.json', 'utf8'));
+            const fmt = (x, d) => Number(x).toFixed(d);
+            const marker = '<!-- dvc-metrics -->';
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const body = [
+              marker,
+              '### Метрики после `dvc repro`',
+              '',
+              '| Метрика | Модель | Baseline |',
+              '|---|---:|---:|',
+              '| R² | ' + fmt(m.model_r2, 4) + ' | ' + fmt(m.baseline_r2, 4) + ' |',
+              '| MAE | ' + fmt(m.model_mae, 1) + ' | ' + fmt(m.baseline_mae, 1) + ' |',
+              '| RMSE | ' + fmt(m.model_rmse, 1) + ' | ' + fmt(m.baseline_rmse, 1) + ' |',
+              '',
+              'Тестовая выборка: ' + m.test_size + ' статей, признаков: ' + m.n_features + '. Коммит: ' + sha,
+              '',
+              '<details><summary>reports/metrics.json</summary>',
+              '',
+              '```json',
+              JSON.stringify(m, null, 2),
+              '```',
+              '</details>',
+            ].join('\n');
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            // Один комментарий на pull request: повторный запуск обновляет его.
+            const comments = await github.paginate(
+              github.rest.issues.listComments, { owner, repo, issue_number });
+            const previous = comments.find((c) => c.body && c.body.includes(marker));
+            if (previous) {
+              await github.rest.issues.updateComment(
+                { owner, repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment(
+                { owner, repo, issue_number, body });
+            }

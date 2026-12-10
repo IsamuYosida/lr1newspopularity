@@ -4,11 +4,9 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .ipynb_checkpoints/
-/data/external/*
-!/data/external/*.dvc
-/data/raw/*
-!/data/raw/*.dvc
 /data/processed/
 /data/features/
 /models/
 /reports/
+/data/external/OnlineNewsPopularity.csv
+.venv/

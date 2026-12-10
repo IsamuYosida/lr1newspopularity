@@ -3,6 +3,7 @@
 Если задана переменная MLFLOW_TRACKING_URI, этап дополнительно открывает
 запуск в MLflow, пишет туда параметры и саму модель. Метрики допишет evaluate.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -85,7 +86,7 @@ def train(
     # Логируем модель с сигнатурой входа и примером данных
     tracking.log_model(model, list(X_train.columns), X_train.head(50))
 
-    print(f"Модель: {params["model"]}")
+    print(f"Модель: {params['model']}")
     print(f"Обучено на {len(X_train)} статьях, {X_train.shape[1]} признаках.")
     print(f"Сохранено: {out}")
 

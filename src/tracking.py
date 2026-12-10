@@ -3,6 +3,7 @@
 В ЛР1 переменная не задана и этапы работают без трекинга; начиная с ЛР2 она
 указывает на сервер MLflow, встроенный в репозиторий DagsHub.
 """
+
 from __future__ import annotations
 
 import os
@@ -55,6 +56,7 @@ def log_model(model, features: list[str], example) -> None:
         return
     import cloudpickle
     import mlflow
+    import numpy
     import pandas
     import sklearn
     from mlflow.models import infer_signature
@@ -66,7 +68,7 @@ def log_model(model, features: list[str], example) -> None:
         f"scikit-learn=={sklearn.__version__}",
         f"pandas=={pandas.__version__}",
         f"cloudpickle=={cloudpickle.__version__}",
-        f"numpy",
+        f"numpy=={numpy.__version__}",
     ]
     info = mlflow.sklearn.log_model(
         model,
