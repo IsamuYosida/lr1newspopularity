@@ -11,7 +11,7 @@ from src.schema import validate_features, validate_raw, violations_table
 
 
 def test_valid_frame_passes(raw_frame: pd.DataFrame) -> None:
-    assert len(validate_raw(raw_frame)) == len(raw_frame) + 1
+    assert len(validate_raw(raw_frame)) == len(raw_frame)
 
 
 def test_binary_flag_out_of_range_is_rejected(raw_frame: pd.DataFrame) -> None:
